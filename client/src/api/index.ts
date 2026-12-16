@@ -17,6 +17,7 @@ import type {
   AppInfo,
   AppSettings,
   Backup,
+  BackupStatus,
   TravelSheet,
   TravelJourney,
   ExpenseSheet,
@@ -326,6 +327,7 @@ export const api = {
 
   // Backups
   getBackups: () => request<Backup[]>('/backups'),
+  getBackupStatus: () => request<BackupStatus>('/backups/status'),
   takeBackupNow: () => request<{ filename: string }>('/backups', { method: 'POST', body: '{}' }),
   downloadBackupUrl: (filename: string) => `${BASE}/backups/${encodeURIComponent(filename)}/download`,
   deleteBackup: (filename: string) => request(`/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' }),

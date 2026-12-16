@@ -60,6 +60,7 @@ describe('Backup Routes', () => {
   describe('authorisation', () => {
     it('rejects an unauthenticated request to every endpoint', async () => {
       expect((await request(app).get('/api/backups')).status).toBe(401);
+      expect((await request(app).get('/api/backups/status')).status).toBe(401);
       expect((await request(app).post('/api/backups')).status).toBe(401);
       expect((await request(app).get('/api/backups/foo/download')).status).toBe(401);
       expect((await request(app).delete('/api/backups/foo')).status).toBe(401);
@@ -82,6 +83,7 @@ describe('Backup Routes', () => {
         : loginRes.headers['set-cookie'];
 
       expect((await request(app).get('/api/backups').set('Cookie', regularCookie)).status).toBe(403);
+      expect((await request(app).get('/api/backups/status').set('Cookie', regularCookie)).status).toBe(403);
       expect((await request(app).post('/api/backups').set('Cookie', regularCookie)).status).toBe(403);
       expect((await request(app).get('/api/backups/foo/download').set('Cookie', regularCookie)).status).toBe(403);
       expect((await request(app).delete('/api/backups/foo').set('Cookie', regularCookie)).status).toBe(403);
@@ -338,6 +340,41 @@ describe('Backup Routes', () => {
       // was working from a scratch copy taken before pruning ran.
       const listing = await request(app).get('/api/backups').set('Cookie', cookie);
       expect(listing.body.some((a: any) => a.filename === older.filename)).toBe(false);
+    });
+  });
+
+  describe('failures', () => {
+    const enospc = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+
+    it('reports a failed manual backup with a readable reason, and records it for the status endpoint', async () => {
+      const cpSync = vi.spyOn(fs, 'cpSync').mockImplementation(() => {
+        throw enospc();
+      });
+
+      const res = await request(app).post('/api/backups').set('Cookie', cookie);
+      cpSync.mockRestore();
+
+      expect(res.status).toBe(500);
+      expect(res.body.error).toBe('Backup failed: No space left on device');
+
+      const status = await request(app).get('/api/backups/status').set('Cookie', cookie);
+      expect(status.status).toBe(200);
+      expect(status.body.lastFailure).toMatchObject({ kind: 'manual', error: 'No space left on device' });
+      expect(status.body.history).toHaveLength(1);
+    });
+
+    it('clears the current failure once a backup succeeds, keeping it in the history', async () => {
+      const cpSync = vi.spyOn(fs, 'cpSync').mockImplementation(() => {
+        throw enospc();
+      });
+      await request(app).post('/api/backups').set('Cookie', cookie).expect(500);
+      cpSync.mockRestore();
+
+      await request(app).post('/api/backups').set('Cookie', cookie).expect(200);
+
+      const status = await request(app).get('/api/backups/status').set('Cookie', cookie);
+      expect(status.body.lastFailure).toBeNull();
+      expect(status.body.history).toHaveLength(1);
     });
   });
 });

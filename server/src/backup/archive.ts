@@ -6,6 +6,7 @@ import * as tar from 'tar';
 import { BACKUP_FORMAT_VERSION, BackupKind, BackupManifest } from './manifest';
 import { config } from '../config';
 import { DB_SCHEMA_VERSION } from '../db/schema';
+import { logger } from '../utils/logger';
 
 const FILENAME_RE = /^sb-materials-(scheduled|manual|pre-restore)-(\d{8})-(\d{6})\.tar\.gz$/;
 
@@ -98,17 +99,69 @@ export async function createArchive(params: {
 
     const filename = archiveFilename(kind, now);
     const destPath = path.join(backupsDir, filename);
-    await tar.create({ gzip: true, file: destPath, cwd: stagingRoot }, ['manifest.json', 'sb-materials.db', 'uploads']);
+    try {
+      await tar.create({ gzip: true, file: destPath, cwd: stagingRoot }, [
+        'manifest.json',
+        'sb-materials.db',
+        'uploads',
+      ]);
 
-    // Written from the in-memory manifest rather than read back out of the tar,
-    // and written after the archive itself so that a sidecar always implies a
-    // complete archive rather than the other way round.
-    fs.writeFileSync(manifestSidecarPath(destPath), JSON.stringify(manifest, null, 2));
+      // Written from the in-memory manifest rather than read back out of the tar,
+      // and written after the archive itself so that a sidecar always implies a
+      // complete archive rather than the other way round.
+      fs.writeFileSync(manifestSidecarPath(destPath), JSON.stringify(manifest, null, 2));
+    } catch (err) {
+      // A half-written archive has a perfectly good archive filename, so left
+      // behind it would be listed, offered for restore, and counted towards
+      // retention, pushing out genuine archives in its place.
+      removeArchive(destPath);
+      throw err;
+    }
 
     return { filename, path: destPath, manifest };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
+}
+
+/**
+ * Remove an archive and its sidecar, as cleanup after a failure: a removal
+ * that itself fails is logged rather than thrown, so that it can never hide
+ * the error that made the cleanup necessary.
+ */
+function removeArchive(archivePath: string): void {
+  for (const target of [archivePath, manifestSidecarPath(archivePath)]) {
+    try {
+      fs.rmSync(target, { force: true });
+    } catch (err) {
+      logger.error(`Could not remove ${target} after a failed backup:`, err);
+    }
+  }
+}
+
+/**
+ * Remove whatever an interrupted or failed backup left behind: `.building-*`
+ * staging directories, and archives with no manifest sidecar. The sidecar is
+ * written only once its archive is complete, and has been since the first
+ * release that could create archives at all, so an archive without one is
+ * always a partial one. Run at startup, before anything can be creating an
+ * archive.
+ */
+export function sweepIncompleteBackups(backupsDir: string): string[] {
+  if (!fs.existsSync(backupsDir)) return [];
+
+  const removed: string[] = [];
+  for (const filename of fs.readdirSync(backupsDir)) {
+    const target = path.join(backupsDir, filename);
+    if (filename.startsWith('.building-')) {
+      fs.rmSync(target, { recursive: true, force: true });
+      removed.push(filename);
+    } else if (FILENAME_RE.test(filename) && !fs.existsSync(manifestSidecarPath(target))) {
+      fs.rmSync(target, { force: true });
+      removed.push(filename);
+    }
+  }
+  return removed;
 }
 
 export interface ArchiveListing {

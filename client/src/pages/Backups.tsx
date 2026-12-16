@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../App';
 import { api } from '../api';
-import type { Backup } from '../types';
+import type { Backup, BackupFailure, BackupStatus } from '../types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { BackupFailureBanner, BACKUP_FAILURE_RED } from '../components/BackupFailureAlert';
 
 function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -73,6 +74,7 @@ async function pollUntilServerIsBack(): Promise<boolean> {
 export function Backups() {
   const { user } = useAuth();
   const [backups, setBackups] = useState<Backup[]>([]);
+  const [status, setStatus] = useState<BackupStatus>({ lastFailure: null, history: [] });
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<{ enabled: boolean; hour: number; keep: number }>({
     enabled: true,
@@ -93,9 +95,10 @@ export function Backups() {
 
   const load = useCallback(() => {
     setLoading(true);
-    Promise.all([api.getBackups(), api.getSettings()])
-      .then(([backupList, appSettings]) => {
+    Promise.all([api.getBackups(), api.getSettings(), api.getBackupStatus()])
+      .then(([backupList, appSettings, backupStatus]) => {
         setBackups(backupList);
+        setStatus(backupStatus);
         setSettings({
           enabled: (appSettings['backup.enabled'] ?? 'true') === 'true',
           hour: parseInt(appSettings['backup.hour'] ?? '2', 10),
@@ -121,6 +124,8 @@ export function Backups() {
       load();
     } catch (err: any) {
       setError(err.message);
+      // The failure is now on record, so reload to show it in the list too.
+      load();
     } finally {
       setTakingBackup(false);
     }
@@ -225,8 +230,19 @@ export function Backups() {
     );
   }
 
+  // Failed attempts sit in the list where their archive would have been, so a
+  // gap in the backups shows up as a gap rather than going unnoticed.
+  const rows: (
+    | { type: 'archive'; at: string; backup: Backup }
+    | { type: 'failure'; at: string; failure: BackupFailure }
+  )[] = [
+    ...backups.map((backup) => ({ type: 'archive' as const, at: backup.createdAt, backup })),
+    ...status.history.map((failure) => ({ type: 'failure' as const, at: failure.at, failure })),
+  ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+
   return (
     <div>
+      {status.lastFailure && <BackupFailureBanner failure={status.lastFailure} />}
       {error && (
         <div
           style={{
@@ -397,34 +413,49 @@ export function Backups() {
             </tr>
           </thead>
           <tbody>
-            {!loading && backups.length === 0 && (
+            {!loading && rows.length === 0 && (
               <tr>
                 <td colSpan={5} style={{ padding: 20, textAlign: 'center', color: '#7f8c8d' }}>
                   No backups yet
                 </td>
               </tr>
             )}
-            {backups.map((b) => (
-              <tr key={b.filename}>
-                <td style={tdStyle}>{formatDate(b.createdAt)}</td>
-                <td style={tdStyle}>{b.kind}</td>
-                <td style={tdStyle}>{formatSize(b.sizeBytes)}</td>
-                <td style={tdStyle}>{b.reportCount !== null ? formatContents(b) : '—'}</td>
-                <td style={tdStyle}>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <a href={api.downloadBackupUrl(b.filename)} style={smallBtnStyle}>
-                      Download
-                    </a>
-                    <button onClick={() => setRestoreTarget(b)} style={smallBtnStyle}>
-                      Restore
-                    </button>
-                    <button onClick={() => setDeleteTarget(b)} style={smallBtnStyle}>
-                      Delete
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
+            {rows.map((row) => {
+              if (row.type === 'failure') {
+                const f = row.failure;
+                return (
+                  <tr key={`failed-${f.at}-${f.kind}`}>
+                    <td style={tdStyle}>{formatDate(f.at)}</td>
+                    <td style={tdStyle}>{f.kind}</td>
+                    <td style={{ ...tdStyle, color: BACKUP_FAILURE_RED }} colSpan={3}>
+                      <strong>Failed</strong>: {f.error}
+                    </td>
+                  </tr>
+                );
+              }
+              const b = row.backup;
+              return (
+                <tr key={b.filename}>
+                  <td style={tdStyle}>{formatDate(b.createdAt)}</td>
+                  <td style={tdStyle}>{b.kind}</td>
+                  <td style={tdStyle}>{formatSize(b.sizeBytes)}</td>
+                  <td style={tdStyle}>{b.reportCount !== null ? formatContents(b) : '—'}</td>
+                  <td style={tdStyle}>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <a href={api.downloadBackupUrl(b.filename)} style={smallBtnStyle}>
+                        Download
+                      </a>
+                      <button onClick={() => setRestoreTarget(b)} style={smallBtnStyle}>
+                        Restore
+                      </button>
+                      <button onClick={() => setDeleteTarget(b)} style={smallBtnStyle}>
+                        Delete
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

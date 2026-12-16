@@ -16,6 +16,7 @@ import {
   RestoreValidationError,
 } from '../backup/restore';
 import { BackupCoordinator } from '../backup/scheduler';
+import { describeBackupError } from '../backup/failures';
 import { DB_SCHEMA_VERSION } from '../db/schema';
 import { logger } from '../utils/logger';
 
@@ -92,10 +93,23 @@ export function backupRoutes(db: Database.Database, deps: BackupRouteDeps): Rout
     res.json(listArchives(deps.backupsDir));
   });
 
+  router.get('/status', (_req, res) => {
+    res.json(deps.coordinator.getFailureLog());
+  });
+
   router.post(
     '/',
     asyncRoute(async (req, res) => {
-      const result = await deps.coordinator.takeBackupNow('manual');
+      let result;
+      try {
+        result = await deps.coordinator.takeBackupNow('manual');
+      } catch (err) {
+        // The admin who pressed the button needs the reason, not just the
+        // generic "Unexpected error" a stray rejection would get.
+        logger.error('Manual backup failed:', err);
+        res.status(500).json({ error: `Backup failed: ${describeBackupError(err)}` });
+        return;
+      }
       recordAudit(db, req, { action: 'create', entityType: 'backup', summary: result.filename });
       res.json({ filename: result.filename });
     }),

@@ -382,6 +382,20 @@ export interface Backup {
   collectionNoteCount: number | null;
 }
 
+// A backup attempt that failed, as recorded by the server. `lastFailure` is
+// the one still outstanding (cleared by the next successful backup), and
+// `history` every recent failure, newest first, for the backups list.
+export interface BackupFailure {
+  at: string;
+  kind: Backup['kind'];
+  error: string;
+}
+
+export interface BackupStatus {
+  lastFailure: BackupFailure | null;
+  history: BackupFailure[];
+}
+
 // Monthly travel and expenses sheets. One sheet per person per month, with the
 // figures worked out server side and sent alongside so a list can show a total
 // without the client re-deriving it.

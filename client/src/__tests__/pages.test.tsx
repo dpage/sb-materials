@@ -41,6 +41,7 @@ vi.mock('../api', () => ({
     getSettings: vi.fn(),
     updateSettings: vi.fn(),
     getBackups: vi.fn(),
+    getBackupStatus: vi.fn(),
     takeBackupNow: vi.fn(),
     downloadBackupUrl: vi.fn((f: string) => `/api/backups/${f}/download`),
     deleteBackup: vi.fn(),
@@ -56,6 +57,7 @@ import { Customers } from '../pages/Customers';
 import { Users } from '../pages/Users';
 import { Lookups } from '../pages/Lookups';
 import { Backups } from '../pages/Backups';
+import { BackupFailureAlert } from '../components/BackupFailureAlert';
 import { QuickAddModal } from '../components/QuickAddModal';
 import { HelpPanel } from '../components/HelpPanel';
 import { Layout } from '../components/Layout';
@@ -1583,6 +1585,54 @@ describe('Backups Page', () => {
       'backup.hour': '2',
       'backup.keep': '14',
     });
+    (api.getBackupStatus as any).mockResolvedValue({ lastFailure: null, history: [] });
+  });
+
+  const enospcFailure = { at: '2026-12-15T02:04:00.000Z', kind: 'scheduled', error: 'No space left on device' };
+
+  it('shows an outstanding failure as a red banner, and each failed attempt in the list', async () => {
+    (api.getBackupStatus as any).mockResolvedValue({ lastFailure: enospcFailure, history: [enospcFailure] });
+    render(
+      <TestWrapper>
+        <Backups />
+      </TestWrapper>,
+    );
+
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('The last scheduled backup failed');
+    expect(banner).toHaveTextContent('No space left on device');
+    // The failed attempt is a row of its own, newest first, above the archive.
+    const rows = screen.getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Failed: No space left on device');
+    expect(rows[2]).toHaveTextContent('42 reports, 210 photos, 7 collection notes');
+    // A failed attempt has nothing to download, restore or delete.
+    expect(screen.getAllByText('Download')).toHaveLength(1);
+  });
+
+  it('shows no banner once the failure has been cleared, but keeps the failed row', async () => {
+    (api.getBackupStatus as any).mockResolvedValue({ lastFailure: null, history: [enospcFailure] });
+    render(
+      <TestWrapper>
+        <Backups />
+      </TestWrapper>,
+    );
+
+    await waitFor(() => expect(screen.getByText(/No space left on device/)).toBeInTheDocument());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('reports why "Take backup now" failed', async () => {
+    (api.takeBackupNow as any).mockRejectedValue(new Error('Backup failed: No space left on device'));
+    render(
+      <TestWrapper>
+        <Backups />
+      </TestWrapper>,
+    );
+    await waitFor(() => expect(screen.getByText('scheduled')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Take backup now'));
+
+    expect(await screen.findByText('Backup failed: No space left on device')).toBeInTheDocument();
   });
 
   it('should render the backup list once loaded', async () => {
@@ -2106,5 +2156,50 @@ describe('Layout', () => {
     );
 
     expect(screen.getByText('My Content Here')).toBeInTheDocument();
+  });
+});
+
+describe('BackupFailureAlert', () => {
+  const failure = { at: '2026-12-15T02:04:00.000Z', kind: 'scheduled', error: 'No space left on device' };
+
+  beforeEach(() => {
+    (api.getBackupStatus as any).mockReset();
+    (api.getBackupStatus as any).mockResolvedValue({ lastFailure: failure, history: [failure] });
+  });
+
+  it('shows an admin the outstanding failure on any page, with a link to Backups', async () => {
+    render(
+      <TestWrapper initialEntries={['/customers']}>
+        <BackupFailureAlert />
+      </TestWrapper>,
+    );
+
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('No space left on device');
+    expect(screen.getByRole('link', { name: 'Go to Backups' })).toHaveAttribute('href', '/backups');
+  });
+
+  it('shows nothing when there is no outstanding failure', async () => {
+    (api.getBackupStatus as any).mockResolvedValue({ lastFailure: null, history: [failure] });
+    render(
+      <TestWrapper initialEntries={['/customers']}>
+        <BackupFailureAlert />
+      </TestWrapper>,
+    );
+
+    await waitFor(() => expect(api.getBackupStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('neither checks nor shows anything for a user who is not an admin', () => {
+    mockAuth.user = { id: 2, username: 'regular', displayName: 'Regular User', isSuperuser: false } as any;
+    render(
+      <TestWrapper initialEntries={['/customers']}>
+        <BackupFailureAlert />
+      </TestWrapper>,
+    );
+
+    expect(api.getBackupStatus).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

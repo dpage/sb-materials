@@ -4,6 +4,7 @@ import { useAuth } from '../App';
 import { useHelp } from './HelpContext';
 import { useDeployment } from './DeploymentContext';
 import { TEST_BANNER_RED } from './TestDeploymentBanner';
+import { BackupFailureAlert } from './BackupFailureAlert';
 import logoUrl from '../assets/sb-logo.png';
 
 export function Layout() {
@@ -307,6 +308,7 @@ export function Layout() {
       `}</style>
 
       <main style={{ maxWidth: 1200, margin: '0 auto', padding: '20px' }}>
+        <BackupFailureAlert />
         <Outlet />
       </main>
     </div>

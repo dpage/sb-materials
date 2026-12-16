@@ -91,6 +91,21 @@ exempt from that pruning and keep their own quota of three, so that a botched
 restore cannot be compounded by the retention policy quietly deleting the
 safety copy it just made.
 
+### Failures
+
+A failed attempt removes its own partial archive and sidecar before the error
+propagates, and startup removes any `.building-*` staging directory and any
+archive without a sidecar, which can only be one whose creation was killed
+part-way (the sidecar has been written last since the first release). Each
+failure is recorded in `backup-failures.json` in the backups directory rather
+than `app_settings`, because the database rides inside every archive and a
+restore would otherwise bring back a stale failure. The most recent failure is
+shown to superusers on every page until a backup next succeeds, and failed
+attempts from the last 30 days appear in the backups list. A failing scheduled
+backup is retried after 15 minutes, 1 hour and 3 hours, then left until the
+next day's scheduled hour, since each attempt copies the whole uploads tree;
+`backup.last_run` still records only a success.
+
 ### Configuration
 
 The schedule lives in the existing `app_settings` table, alongside the

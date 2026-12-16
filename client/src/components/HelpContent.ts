@@ -378,6 +378,10 @@ export const helpTopics: Record<string, HelpTopic> = {
         body: 'Click "Take backup now" to create an archive immediately, in addition to the scheduled ones.',
       },
       {
+        title: 'When a Backup Fails',
+        body: 'A failed backup is shown to superusers as a red banner on every page, with the reason (for example "No space left on device"), until a backup next succeeds. Each failed attempt also appears in the list as a "Failed" entry where its archive would have been, and anything a failed attempt wrote is removed straight away. A failing scheduled backup is retried after 15 minutes, 1 hour and 3 hours, then not again until the next day\'s scheduled hour; "Take backup now" can be used at any time once the cause is fixed.',
+      },
+      {
         title: 'Restoring',
         body: 'Restoring replaces all current reports, collection notes, customers and photos with the contents of the chosen archive. A snapshot of the current data is taken automatically before the swap, so a restore can itself be undone by restoring that snapshot. You must type RESTORE to confirm, since this is destructive. The application restarts as part of a restore, and you will be returned to the login page once it is back.',
       },

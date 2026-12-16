@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import os from 'os';
@@ -14,6 +14,7 @@ import {
   pruneRetention,
   manifestSidecarPath,
   isArchiveFilename,
+  sweepIncompleteBackups,
 } from '../backup/archive';
 
 describe('computeSchemaFingerprint', () => {
@@ -512,5 +513,67 @@ describe('createArchive / listArchives / pruneRetention', () => {
     expect(fs.readdirSync(backupsDir).sort()).toEqual(
       [created[2].filename, `${created[2].filename}.manifest.json`].sort(),
     );
+  });
+
+  it('removes the archive when creation fails after it has been written, and rethrows', async () => {
+    // The sidecar is the last thing written, so failing it leaves a complete
+    // tarball on disk: exactly the case a full disk produces partway through.
+    const realWrite = fs.writeFileSync;
+    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+      if (String(file).endsWith('.manifest.json')) {
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      }
+      return realWrite(file, ...(rest as [string]));
+    });
+
+    try {
+      await expect(
+        createArchive({ db, backupsDir, uploadsDir, kind: 'scheduled', now: new Date('2026-12-15T02:04:00Z') }),
+      ).rejects.toMatchObject({ code: 'ENOSPC' });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // No archive, no sidecar, no staging directory: nothing for the listing or
+    // retention to mistake for a backup.
+    expect(fs.readdirSync(backupsDir)).toEqual([]);
+    expect(listArchives(backupsDir)).toEqual([]);
+  });
+
+  it('sweeps staging directories and sidecar-less archives, leaving complete archives untouched', async () => {
+    const good = [];
+    for (let i = 0; i < 2; i++) {
+      good.push(
+        await createArchive({
+          db,
+          backupsDir,
+          uploadsDir,
+          kind: 'scheduled',
+          now: new Date(Date.UTC(2026, 11, 13 + i, 2, 4, 0)),
+        }),
+      );
+    }
+    const goodBytes = good.map((g) => fs.readFileSync(g.path));
+
+    const partial = 'sb-materials-scheduled-20261215-020400.tar.gz';
+    fs.writeFileSync(path.join(backupsDir, partial), 'truncated');
+    const staging = path.join(backupsDir, '.building-abc123');
+    fs.mkdirSync(path.join(staging, 'uploads'), { recursive: true });
+    fs.writeFileSync(path.join(staging, 'sb-materials.db'), 'half a database');
+    // Anything that is neither an archive nor a staging directory is left be.
+    fs.writeFileSync(path.join(backupsDir, 'backup-failures.json'), '{}');
+    fs.writeFileSync(path.join(backupsDir, 'notes.txt'), 'kept');
+
+    const removed = sweepIncompleteBackups(backupsDir);
+
+    expect(removed.sort()).toEqual(['.building-abc123', partial].sort());
+    expect(fs.readdirSync(backupsDir).sort()).toEqual(
+      ['backup-failures.json', 'notes.txt', ...good.flatMap((g) => [g.filename, `${g.filename}.manifest.json`])].sort(),
+    );
+    good.forEach((g, i) => expect(fs.readFileSync(g.path).equals(goodBytes[i])).toBe(true));
+  });
+
+  it('sweeps nothing when the backups directory does not exist yet', () => {
+    expect(sweepIncompleteBackups(path.join(tmpDir, 'missing'))).toEqual([]);
   });
 });

@@ -28,6 +28,7 @@ import { travelRoutes } from './routes/travel';
 import { expenseRoutes } from './routes/expenses';
 import { auditRoutes } from './routes/audit';
 import { BackupCoordinator } from './backup/scheduler';
+import { sweepIncompleteBackups } from './backup/archive';
 import { recoverInterruptedRestore } from './backup/restore';
 
 // Complete any restore that was interrupted by a crash. This MUST run before
@@ -81,6 +82,11 @@ if (!fs.existsSync(config.uploadsDir)) {
 }
 if (!fs.existsSync(config.backupsDir)) {
   fs.mkdirSync(config.backupsDir, { recursive: true });
+}
+// Nothing can be creating an archive yet, so anything half-built in the
+// backups directory is left over from an attempt that failed or was killed.
+for (const leftover of sweepIncompleteBackups(config.backupsDir)) {
+  logger.info(`Removed incomplete backup ${leftover}`);
 }
 
 // Initialize database
